@@ -30,28 +30,46 @@
        ========================================================================= -->
   <script>
     /**
-     * Secure 24/7 Solutions — Site Configuration
+     * Secure 24/7 Solutions — Site Configuration (NO API key required)
      *
      * Google Drive Portfolio Setup:
-     * 1. Share the Drive folder as "Anyone with the link – Viewer".
-     *    Folder URL: https://drive.google.com/drive/folders/19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV?usp=sharing
-     * 2. Paste the folder ID below (`folderId`) and a Google Drive API v3-enabled
-     *    API key restricted to the site's domain (`apiKey`).
-     * 3. Or leave `apiKey` blank and list individual shared Drive file IDs in
-     *    `imageIds` instead — e.g. ["1AbCdEf...", "1GhIjKl..."] or objects
-     *    [{ id: "1AbCdEf...", name: "Main Gate Installation" }].
-     * 4. Set `refreshMinutes` > 0 (e.g. 15) to auto-refresh the Drive folder list
-     *    periodically when both `folderId` and `apiKey` are provided.
-     * 5. When no Drive API key or file IDs are configured (or the folder is empty),
-     *    six built-in SVG surveillance placeholder slides are shown automatically.
+     * 1. Share your Google Drive folder as "Anyone with the link – Viewer".
+     *    Current folder: https://drive.google.com/drive/folders/19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV?usp=sharing
+     * 2. Paste either the full folder URL or just the folder ID into `folderId`.
+     * 3. Just upload, rename, or delete images/GIFs in that Drive folder — the
+     *    slideshow automatically fetches the public Drive folder listing on load
+     *    (with `drive-gallery.json` and `imageIds` below as instant/offline fallback).
+     * 4. `refreshMinutes`: re-check the folder every N minutes while open (0 = on load only).
+     * 5. `imageIds`: automatic offline/fallback snapshot if live lookup is
+     *    unreachable (always overridden whenever the live Drive folder responds).
      */
     window.SITE = {
       whatsapp: "923369555560",
       drive: {
         folderId: "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV",
-        apiKey: "",
-        imageIds: [],
-        refreshMinutes: 0
+        refreshMinutes: 5,
+        imageIds: [
+          {
+            id: "1mSnxfn2SzvPC0tUVq1OYNe3LFjQnh28K",
+            name: "city-south-residents-lock-your-cars-and-gates-v0-icenedudbzzh1.gif",
+            mime: "image/gif"
+          },
+          {
+            id: "1cO1Uj3uhNvE242pImM6DZfhVcvgdWOjg",
+            name: "eranlhl.gif",
+            mime: "image/gif"
+          },
+          {
+            id: "1cRhvsDtBTRZHRxPQrkAXX_TnUSBrfgbZ",
+            name: "giphy.gif",
+            mime: "image/gif"
+          },
+          {
+            id: "1LsSDjGBimDjP3MgOSBrzyzXO4U2pJwH9",
+            name: "y0bbxiudbzzh1.gif",
+            mime: "image/gif"
+          }
+        ]
       }
     };
   </script>
@@ -3586,12 +3604,68 @@
         }
       ];
 
-      function drivePrimaryUrl(id) {
-        return "https://lh3.googleusercontent.com/d/" + encodeURIComponent(id) + "=w1600";
+      var DRIVE_ID_RE = /^[A-Za-z0-9_-]{15,80}$/;
+      var IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|bmp|avif|svg)$/i;
+
+      function extractFolderId(driveCfg) {
+        var raw = (driveCfg && (driveCfg.folderId || driveCfg.folderUrl)) || "";
+        raw = String(raw).trim();
+        if (!raw) return "";
+        if (DRIVE_ID_RE.test(raw)) return raw;
+        var m = raw.match(/\/folders\/([A-Za-z0-9_-]{15,80})/) || raw.match(/[?&]id=([A-Za-z0-9_-]{15,80})/);
+        return m ? m[1] : "";
       }
 
-      function driveFallbackUrl(id) {
-        return "https://drive.google.com/thumbnail?id=" + encodeURIComponent(id) + "&sz=w1600";
+      function getDriveCandidates(item) {
+        var enc = encodeURIComponent(item.id);
+        var isGif = (item.mime && item.mime.toLowerCase() === "image/gif") || /\.gif$/i.test(item.name || "");
+        if (isGif) {
+          return [
+            "https://lh3.googleusercontent.com/d/" + enc + "=s0",
+            "https://drive.usercontent.google.com/download?id=" + enc + "&export=view&confirm=t",
+            "https://lh3.googleusercontent.com/d/" + enc + "=w1600",
+            "https://drive.google.com/thumbnail?id=" + enc + "&sz=w1600"
+          ];
+        }
+        return [
+          "https://lh3.googleusercontent.com/d/" + enc + "=w1600",
+          "https://drive.google.com/thumbnail?id=" + enc + "&sz=w1600",
+          "https://drive.usercontent.google.com/download?id=" + enc + "&export=view&confirm=t"
+        ];
+      }
+
+      function normalizeDriveEntries(list) {
+        var seen = Object.create(null);
+        var out = [];
+        (Array.isArray(list) ? list : []).forEach(function (entry, i) {
+          var id = "";
+          var name = "";
+          var mime = "";
+          if (typeof entry === "string") {
+            id = entry.trim();
+            name = "PROJECT " + pad2(i + 1);
+          } else if (entry && typeof entry === "object" && entry.id) {
+            id = String(entry.id).trim();
+            name = String(entry.name || "").trim();
+            mime = String(entry.mime || entry.mimeType || "").trim();
+          }
+          if (!DRIVE_ID_RE.test(id) || seen[id]) return;
+          seen[id] = true;
+          var label = formatFileLabel(name, out.length);
+          out.push({
+            type: "drive",
+            id: id,
+            name: name,
+            mime: mime,
+            label: label,
+            alt: "Completed CCTV installation: " + label
+          });
+        });
+        return out;
+      }
+
+      function getFingerprint(items) {
+        return items.map(function (it) { return it.id + ":" + it.label + ":" + (it.mime || ""); }).join("|");
       }
 
       function isPaused() {
@@ -3625,10 +3699,15 @@
         if (counterEl) counterEl.textContent = (currentIndex + 1) + " / " + slides.length;
 
         var slideEls = slidesEl.querySelectorAll(".portfolio-slide");
+        var nextIdx = (currentIndex + 1) % slides.length;
         slideEls.forEach(function (el, idx) {
           var on = idx === currentIndex;
           el.classList.toggle("is-active", on);
           el.setAttribute("aria-hidden", on ? "false" : "true");
+          if (on || idx === nextIdx) {
+            var img = el.querySelector && el.querySelector("img[loading='lazy']");
+            if (img) img.loading = "eager";
+          }
         });
 
         var dotEls = dotsEl.querySelectorAll(".portfolio-dot");
@@ -3712,22 +3791,23 @@
 
           if (item.type === "drive") {
             var img = document.createElement("img");
+            var candidates = getDriveCandidates(item);
+            var candidateIdx = 0;
             img.alt = item.alt || ("Completed CCTV installation — " + item.label);
             img.decoding = "async";
-            img.loading = idx === 0 ? "eager" : "lazy";
+            img.loading = idx <= 1 ? "eager" : "lazy";
             img.referrerPolicy = "no-referrer";
-            img.dataset.triedFallback = "0";
 
             img.addEventListener("error", function () {
-              if (img.dataset.triedFallback === "0") {
-                img.dataset.triedFallback = "1";
-                img.src = driveFallbackUrl(item.id);
+              candidateIdx += 1;
+              if (candidateIdx < candidates.length) {
+                img.src = candidates[candidateIdx];
               } else {
                 removeBrokenSlide(item, wrap);
               }
             });
 
-            img.src = drivePrimaryUrl(item.id);
+            img.src = candidates[0];
             wrap.appendChild(img);
           } else {
             wrap.innerHTML = item.svg;
@@ -3862,115 +3942,209 @@
         reducedMotionQuery.addEventListener("change", updateAutoLabel);
       }
 
-      /* Load images from Google Drive API v3, imageIds list, or fallback SVGs */
-      function fetchDriveFolder(folderId, apiKey) {
-        var q = "'" + folderId.replace(/'/g, "\\'") + "' in parents and mimeType contains 'image/' and trashed = false";
-        var endpoint =
-          "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) +
-          "&orderBy=name" +
-          "&pageSize=100" +
-          "&fields=" + encodeURIComponent("files(id,name,mimeType)") +
-          "&key=" + encodeURIComponent(apiKey);
+      /* Keyless Google Drive folder auto-loader (NO API key required) */
+      function parseEmbeddedFolderHtml(htmlText) {
+        if (!htmlText || typeof htmlText !== "string") return null;
+        if (/accounts\.google\.com\/ServiceLogin/i.test(htmlText)) return null;
+        var looksLikeDrive = /flip-entry|flip-contents|flip-list-header|flip-folder-header/i.test(htmlText);
+        if (!looksLikeDrive) return null;
 
-        return fetch(endpoint)
+        var rawEntries = [];
+        var seen = Object.create(null);
+
+        if (typeof DOMParser !== "undefined") {
+          var doc = new DOMParser().parseFromString(htmlText, "text/html");
+          var nodes = doc.querySelectorAll(".flip-entry");
+          nodes.forEach(function (entry) {
+            var link = entry.querySelector('a[href*="/file/d/"]');
+            if (!link) return;
+            var href = link.getAttribute("href") || "";
+            var idMatch = href.match(/\/file\/d\/([A-Za-z0-9_-]{15,80})/);
+            if (!idMatch) return;
+            var id = idMatch[1];
+            if (!DRIVE_ID_RE.test(id) || seen[id]) return;
+
+            var titleNode = entry.querySelector(".flip-entry-title");
+            var name = titleNode ? titleNode.textContent.trim() : "";
+
+            var mime = "";
+            var iconNode = entry.querySelector('img[src*="/type/"]');
+            if (iconNode) {
+              var iconSrc = iconNode.getAttribute("src") || "";
+              var mimeMatch = iconSrc.match(/\/type\/([a-z0-9.+-]+\/[a-z0-9.+-]+)/i);
+              if (mimeMatch) mime = mimeMatch[1].toLowerCase();
+            }
+
+            var isImage = (mime && mime.indexOf("image/") === 0) || IMAGE_EXT_RE.test(name);
+            if (!isImage) return;
+
+            seen[id] = true;
+            rawEntries.push({ id: id, name: name, mime: mime });
+          });
+        } else {
+          var blockRe = /<div[^>]+class="[^"]*flip-entry[^"]*"[\s\S]*?<a[^>]+href="[^"]*\/file\/d\/([A-Za-z0-9_-]{15,80})[^"]*"[\s\S]*?<div[^>]+class="[^"]*flip-entry-title[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+          var m;
+          while ((m = blockRe.exec(htmlText)) !== null) {
+            var fid = m[1];
+            var fname = m[2].replace(/<[^>]+>/g, "").trim();
+            var mimeM = m[0].match(/\/type\/(image\/[a-z0-9.+-]+)/i);
+            var fmime = mimeM ? mimeM[1].toLowerCase() : "";
+            if (!DRIVE_ID_RE.test(fid) || seen[fid]) continue;
+            if (!fmime && !IMAGE_EXT_RE.test(fname)) continue;
+            seen[fid] = true;
+            rawEntries.push({ id: fid, name: fname, mime: fmime });
+          }
+        }
+
+        rawEntries.sort(function (a, b) {
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+        });
+
+        return normalizeDriveEntries(rawEntries);
+      }
+
+      function fetchWithTimeout(url, timeoutMs) {
+        if (typeof fetch !== "function") {
+          return Promise.reject(new Error("fetch unavailable"));
+        }
+        var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
+        var opts = controller ? { signal: controller.signal, cache: "no-store" } : { cache: "no-store" };
+        return fetch(url, opts).finally(function () {
+          if (timer) clearTimeout(timer);
+        });
+      }
+
+      function fetchPublicDriveFolder(folderId) {
+        var target = "https://drive.google.com/embeddedfolderview?id=" + encodeURIComponent(folderId) + "#list";
+        var relays = [
+          "https://api.allorigins.win/raw?url=" + encodeURIComponent(target),
+          "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(target),
+          "https://corsproxy.io/?url=" + encodeURIComponent(target)
+        ];
+
+        function tryRelay(idx) {
+          if (idx >= relays.length) {
+            return Promise.reject(new Error("All public relays unavailable"));
+          }
+          return fetchWithTimeout(relays[idx], 7000)
+            .then(function (res) {
+              if (!res.ok) throw new Error("HTTP " + res.status);
+              return res.text();
+            })
+            .then(function (htmlText) {
+              var parsed = parseEmbeddedFolderHtml(htmlText);
+              if (parsed === null) throw new Error("Unrecognized Drive markup");
+              return parsed;
+            })
+            .catch(function () {
+              return tryRelay(idx + 1);
+            });
+        }
+
+        return tryRelay(0);
+      }
+
+      function fetchStaticManifest(expectedFolderId) {
+        if (window.location && window.location.protocol === "file:") {
+          return Promise.reject(new Error("file protocol"));
+        }
+        return fetchWithTimeout("drive-gallery.json?t=" + Date.now(), 4000)
           .then(function (res) {
-            if (!res.ok) throw new Error("Drive API HTTP " + res.status);
+            if (!res.ok) throw new Error("HTTP " + res.status);
             return res.json();
           })
           .then(function (data) {
-            var files = Array.isArray(data && data.files) ? data.files : [];
-            return files
-              .filter(function (f) { return f && f.id; })
-              .map(function (f, i) {
-                var label = formatFileLabel(f.name, i);
-                return {
-                  type: "drive",
-                  id: f.id,
-                  label: label,
-                  alt: "Completed CCTV installation: " + label
-                };
-              });
+            if (expectedFolderId && data && data.folderId && data.folderId !== expectedFolderId) {
+              throw new Error("Folder changed in config");
+            }
+            return normalizeDriveEntries(data && data.files);
           });
       }
 
       function initPortfolio() {
         var drive = SITE.drive || {};
-        var folderId = typeof drive.folderId === "string" ? drive.folderId.trim() : "";
-        var apiKey = typeof drive.apiKey === "string" ? drive.apiKey.trim() : "";
-        var imageIds = Array.isArray(drive.imageIds) ? drive.imageIds.filter(Boolean) : [];
+        var folderId = extractFolderId(drive);
+        var fallbackItems = normalizeDriveEntries(drive.imageIds);
         var refreshMins = Number(drive.refreshMinutes) || 0;
+        var hasRenderedReal = false;
+        var liveResolved = false;
 
-        function loadFromFolder(isRefresh) {
-          fetchDriveFolder(folderId, apiKey)
-            .then(function (items) {
-              if (!items.length) {
-                if (!isRefresh) {
-                  setSourceBadge("DEMO PLACEHOLDERS · DRIVE FOLDER EMPTY");
-                  renderSlides(PLACEHOLDER_SLIDES.slice());
-                }
+        function applyDriveItems(items, badgeText) {
+          var fp = getFingerprint(items);
+          setSourceBadge(badgeText);
+          if (fp === currentFingerprint && hasRenderedReal) return;
+          currentFingerprint = fp;
+          hasRenderedReal = true;
+          renderSlides(items);
+        }
+
+        function applyPlaceholders(badgeText) {
+          setSourceBadge(badgeText);
+          if (currentFingerprint === "__PLACEHOLDERS__") return;
+          currentFingerprint = "__PLACEHOLDERS__";
+          hasRenderedReal = false;
+          renderSlides(PLACEHOLDER_SLIDES.slice());
+        }
+
+        function syncLiveFolder(isRefresh) {
+          if (!folderId) return;
+          fetchPublicDriveFolder(folderId)
+            .then(function (liveItems) {
+              liveResolved = true;
+              if (!liveItems.length) {
+                applyPlaceholders("GOOGLE DRIVE · FOLDER EMPTY (DEMO FEED)");
                 return;
               }
-              var fp = items.map(function (it) { return it.id + ":" + it.label; }).join("|");
-              if (fp === currentFingerprint) return;
-              currentFingerprint = fp;
-              var shortId = folderId.length > 10 ? folderId.slice(0, 6) + "…" + folderId.slice(-4) : folderId;
-              setSourceBadge("GOOGLE DRIVE · FOLDER " + shortId);
-              renderSlides(items);
+              var label = "GOOGLE DRIVE · LIVE FOLDER (" + liveItems.length + (liveItems.length === 1 ? " FILE)" : " FILES)");
+              applyDriveItems(liveItems, label);
             })
             .catch(function () {
-              if (!isRefresh) {
-                if (imageIds.length) {
-                  loadFromIds();
-                } else {
-                  setSourceBadge("DEMO PLACEHOLDERS · DRIVE SYNC UNAVAILABLE");
-                  renderSlides(PLACEHOLDER_SLIDES.slice());
-                }
+              if (!isRefresh && !liveResolved && !hasRenderedReal && !slides.length) {
+                applyPlaceholders("DEMO PLACEHOLDERS · 6 CHANNELS");
               }
             });
         }
 
-        function loadFromIds() {
-          var mapped = imageIds
-            .map(function (entry, i) {
-              if (typeof entry === "string") {
-                var id = entry.trim();
-                if (!id) return null;
-                var label = "PROJECT " + pad2(i + 1);
-                return { type: "drive", id: id, label: label, alt: "Completed CCTV installation: " + label };
-              }
-              if (entry && typeof entry === "object" && entry.id) {
-                var cleanLabel = formatFileLabel(entry.name, i);
-                return { type: "drive", id: String(entry.id).trim(), label: cleanLabel, alt: "Completed CCTV installation: " + cleanLabel };
-              }
-              return null;
-            })
-            .filter(Boolean);
-
-          if (mapped.length) {
-            setSourceBadge("GOOGLE DRIVE · " + mapped.length + " FILES");
-            renderSlides(mapped);
+        if (!folderId) {
+          if (fallbackItems.length) {
+            applyDriveItems(fallbackItems, "GOOGLE DRIVE · " + fallbackItems.length + " FILES");
           } else {
-            setSourceBadge("DEMO PLACEHOLDERS · 6 CHANNELS");
-            renderSlides(PLACEHOLDER_SLIDES.slice());
+            applyPlaceholders("DEMO PLACEHOLDERS · 6 CHANNELS");
           }
+          return;
         }
 
-        if (folderId && apiKey) {
-          setSourceBadge("GOOGLE DRIVE · SYNCING...");
-          loadFromFolder(false);
-          if (refreshMins > 0) {
-            setInterval(function () {
-              loadFromFolder(true);
-            }, refreshMins * 60000);
-          }
-        } else if (imageIds.length) {
-          loadFromIds();
-        } else if (folderId) {
-          setSourceBadge("DEMO PLACEHOLDERS · ADD DRIVE API KEY TO SYNC FOLDER");
-          renderSlides(PLACEHOLDER_SLIDES.slice());
-        } else {
-          setSourceBadge("DEMO PLACEHOLDERS · 6 CHANNELS");
-          renderSlides(PLACEHOLDER_SLIDES.slice());
+        setSourceBadge("GOOGLE DRIVE · SYNCING FOLDER...");
+
+        // 1. Instant display from auto-synced repo manifest (`drive-gallery.json`) or inline snapshot
+        fetchStaticManifest(folderId)
+          .then(function (manifestItems) {
+            if (liveResolved) return;
+            if (manifestItems.length) {
+              applyDriveItems(manifestItems, "GOOGLE DRIVE · AUTO-SYNCED (" + manifestItems.length + (manifestItems.length === 1 ? " FILE)" : " FILES)"));
+            } else if (fallbackItems.length) {
+              applyDriveItems(fallbackItems, "GOOGLE DRIVE · " + fallbackItems.length + " FILES");
+            } else {
+              applyPlaceholders("GOOGLE DRIVE · SYNCING FOLDER...");
+            }
+          })
+          .catch(function () {
+            if (liveResolved) return;
+            if (fallbackItems.length) {
+              applyDriveItems(fallbackItems, "GOOGLE DRIVE · " + fallbackItems.length + " FILES");
+            } else {
+              applyPlaceholders("GOOGLE DRIVE · SYNCING FOLDER...");
+            }
+          });
+
+        // 2. Live keyless folder sync — picks up newly uploaded/deleted images automatically
+        syncLiveFolder(false);
+
+        if (refreshMins > 0) {
+          setInterval(function () {
+            if (!document.hidden) syncLiveFolder(true);
+          }, refreshMins * 60000);
         }
       }
 
