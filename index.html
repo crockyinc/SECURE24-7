@@ -35,19 +35,19 @@
      * Google Drive Portfolio Setup:
      * 1. Share your Google Drive folder as "Anyone with the link – Viewer".
      *    Current folder: https://drive.google.com/drive/folders/19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV?usp=sharing
-     * 2. Paste either the full folder URL or just the folder ID into `folderId`.
+     * 2. Paste either the full folder URL or just the folder ID into `folderId`
+     *    (also update `vars.DRIVE_FOLDER_ID` in `wrangler.jsonc` when changing folders).
      * 3. Just upload, rename, or delete images/GIFs in that Drive folder — the
-     *    slideshow automatically fetches the public Drive folder listing on load
-     *    (with `drive-gallery.json` and `imageIds` below as instant/offline fallback).
-     * 4. `refreshMinutes`: re-check the folder every N minutes while open (0 = on load only).
-     * 5. `imageIds`: automatic offline/fallback snapshot if live lookup is
-     *    unreachable (always overridden whenever the live Drive folder responds).
+     *    site automatically syncs every 15 minutes via the keyless edge endpoint
+     *    `/api/drive-gallery` (with public CORS relays, `drive-gallery.json`, and
+     *    `imageIds` below as automatic fallbacks when hosted elsewhere or offline).
+     * 4. `refreshMinutes`: re-check interval in minutes (default: 15).
      */
     window.SITE = {
       whatsapp: "923369555560",
       drive: {
         folderId: "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV",
-        refreshMinutes: 5,
+        refreshMinutes: 15,
         imageIds: [
           {
             id: "1mSnxfn2SzvPC0tUVq1OYNe3LFjQnh28K",
@@ -63,6 +63,11 @@
             id: "1cRhvsDtBTRZHRxPQrkAXX_TnUSBrfgbZ",
             name: "giphy.gif",
             mime: "image/gif"
+          },
+          {
+            id: "1zR2XxAB3KdKl-_lIy1sb-5nkZqG6DrK1",
+            name: "shared image (1).jpg",
+            mime: "image/jpeg"
           },
           {
             id: "1LsSDjGBimDjP3MgOSBrzyzXO4U2pJwH9",
@@ -3982,7 +3987,7 @@
             rawEntries.push({ id: id, name: name, mime: mime });
           });
         } else {
-          var blockRe = /<div[^>]+class="[^"]*flip-entry[^"]*"[\s\S]*?<a[^>]+href="[^"]*\/file\/d\/([A-Za-z0-9_-]{15,80})[^"]*"[\s\S]*?<div[^>]+class="[^"]*flip-entry-title[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+          var blockRe = /<div[^>]+class="[^"]*\bflip-entry(?:\s|")[\s\S]*?<a[^>]+href="[^"]*\/file\/d\/([A-Za-z0-9_-]{15,80})[^"]*"[\s\S]*?<div[^>]+class="[^"]*flip-entry-title[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
           var m;
           while ((m = blockRe.exec(htmlText)) !== null) {
             var fid = m[1];
@@ -4015,6 +4020,30 @@
         });
       }
 
+      function fetchEdgeDriveGallery(expectedFolderId) {
+        if (window.location && window.location.protocol === "file:") {
+          return Promise.reject(new Error("file protocol"));
+        }
+        return fetchWithTimeout("/api/drive-gallery", 8000)
+          .then(function (res) {
+            if (!res.ok) throw new Error("Edge HTTP " + res.status);
+            var ct = (res.headers && res.headers.get && res.headers.get("content-type")) || "";
+            if (ct && ct.toLowerCase().indexOf("application/json") === -1) {
+              throw new Error("Non-JSON response");
+            }
+            return res.json();
+          })
+          .then(function (data) {
+            if (!data || !Array.isArray(data.files) || data.source !== "google-drive-live") {
+              throw new Error("Not live edge sync");
+            }
+            if (expectedFolderId && data.folderId && data.folderId !== expectedFolderId) {
+              throw new Error("Folder changed in config");
+            }
+            return normalizeDriveEntries(data.files);
+          });
+      }
+
       function fetchPublicDriveFolder(folderId) {
         var target = "https://drive.google.com/embeddedfolderview?id=" + encodeURIComponent(folderId) + "#list";
         var relays = [
@@ -4042,7 +4071,11 @@
             });
         }
 
-        return tryRelay(0);
+        // Prefer same-origin Cloudflare Worker endpoint (no CORS, 15-min edge cache);
+        // fall back to keyless public CORS relays if hosted on plain static hosting.
+        return fetchEdgeDriveGallery(folderId).catch(function () {
+          return tryRelay(0);
+        });
       }
 
       function fetchStaticManifest(expectedFolderId) {
@@ -4066,9 +4099,11 @@
         var drive = SITE.drive || {};
         var folderId = extractFolderId(drive);
         var fallbackItems = normalizeDriveEntries(drive.imageIds);
-        var refreshMins = Number(drive.refreshMinutes) || 0;
+        var refreshMins = Number(drive.refreshMinutes);
+        if (!isFinite(refreshMins) || refreshMins < 0) refreshMins = 15;
         var hasRenderedReal = false;
         var liveResolved = false;
+        var lastSyncAt = 0;
 
         function applyDriveItems(items, badgeText) {
           var fp = getFingerprint(items);
@@ -4089,6 +4124,7 @@
 
         function syncLiveFolder(isRefresh) {
           if (!folderId) return;
+          lastSyncAt = Date.now();
           fetchPublicDriveFolder(folderId)
             .then(function (liveItems) {
               liveResolved = true;
@@ -4096,7 +4132,8 @@
                 applyPlaceholders("GOOGLE DRIVE · FOLDER EMPTY (DEMO FEED)");
                 return;
               }
-              var label = "GOOGLE DRIVE · LIVE FOLDER (" + liveItems.length + (liveItems.length === 1 ? " FILE)" : " FILES)");
+              var syncSuffix = refreshMins > 0 ? " · SYNC " + refreshMins + "M" : "";
+              var label = "GOOGLE DRIVE · LIVE FOLDER (" + liveItems.length + (liveItems.length === 1 ? " FILE)" : " FILES)") + syncSuffix;
               applyDriveItems(liveItems, label);
             })
             .catch(function () {
@@ -4117,7 +4154,7 @@
 
         setSourceBadge("GOOGLE DRIVE · SYNCING FOLDER...");
 
-        // 1. Instant display from auto-synced repo manifest (`drive-gallery.json`) or inline snapshot
+        // 1. Instant display from repo manifest (`drive-gallery.json`) or inline snapshot
         fetchStaticManifest(folderId)
           .then(function (manifestItems) {
             if (liveResolved) return;
@@ -4138,13 +4175,21 @@
             }
           });
 
-        // 2. Live keyless folder sync — picks up newly uploaded/deleted images automatically
+        // 2. Live keyless folder sync — runs on load and every 15 minutes
         syncLiveFolder(false);
 
         if (refreshMins > 0) {
+          var refreshMs = refreshMins * 60000;
           setInterval(function () {
             if (!document.hidden) syncLiveFolder(true);
-          }, refreshMins * 60000);
+          }, refreshMs);
+
+          // If the tab was hidden longer than 15 minutes, sync as soon as it becomes visible
+          document.addEventListener("visibilitychange", function () {
+            if (!document.hidden && Date.now() - lastSyncAt >= refreshMs) {
+              syncLiveFolder(true);
+            }
+          });
         }
       }
 
