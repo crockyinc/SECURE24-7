@@ -1,0 +1,15 @@
+.git
+.git/**
+.github
+.github/**
+.wrangler
+.wrangler/**
+.assetsignore
+.gitignore
+README.md
+wrangler.jsonc
+wrangler.json
+wrangler.toml
+node_modules
+node_modules/**
+.DS_Store
