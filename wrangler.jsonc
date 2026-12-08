@@ -3,11 +3,13 @@
   "main": "./worker.js",
   "compatibility_date": "2026-12-01",
   "vars": {
-    "DRIVE_FOLDER_ID": "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV"
+    "DRIVE_FOLDER_ID": "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV",
+    "CAM_FEED_FOLDER_ID": "1eceURe_8L3c0oaSVAiWVazyvtk_kA6K4"
   },
   "previews": {
     "vars": {
-      "DRIVE_FOLDER_ID": "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV"
+      "DRIVE_FOLDER_ID": "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV",
+      "CAM_FEED_FOLDER_ID": "1eceURe_8L3c0oaSVAiWVazyvtk_kA6K4"
     }
   },
   "assets": {

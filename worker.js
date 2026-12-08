@@ -6,16 +6,17 @@
  */
 
 const DEFAULT_FOLDER_ID = "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV";
+const DEFAULT_CAM_FEED_FOLDER_ID = "1eceURe_8L3c0oaSVAiWVazyvtk_kA6K4";
 const SYNC_TTL_SECONDS = 15 * 60; // 15 minutes
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{15,80}$/;
 const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|bmp|avif|svg)$/i;
 
-function extractFolderId(raw) {
+function extractFolderId(raw, fallbackId = DEFAULT_FOLDER_ID) {
   const s = String(raw || "").trim();
-  if (!s) return DEFAULT_FOLDER_ID;
+  if (!s) return fallbackId;
   if (DRIVE_ID_RE.test(s)) return s;
   const m = s.match(/\/folders\/([A-Za-z0-9_-]{15,80})/) || s.match(/[?&]id=([A-Za-z0-9_-]{15,80})/);
-  return m ? m[1] : DEFAULT_FOLDER_ID;
+  return m ? m[1] : fallbackId;
 }
 
 function decodeHtmlEntities(str) {
@@ -81,13 +82,13 @@ export function parseEmbeddedFolderHtml(htmlText) {
   return files;
 }
 
-async function handleDriveGallery(request, env, ctx) {
+async function handleDriveFeed(request, env, ctx, { rawFolderId, fallbackFolderId, cachePath, manifestPath }) {
   const url = new URL(request.url);
-  const folderId = extractFolderId(env && env.DRIVE_FOLDER_ID);
+  const folderId = extractFolderId(rawFolderId, fallbackFolderId);
   const forceRefresh = url.searchParams.get("refresh") === "1";
 
   const cache = typeof caches !== "undefined" ? caches.default : null;
-  const cacheKey = new Request(`${url.origin}/api/drive-gallery?v=1&folder=${encodeURIComponent(folderId)}`, {
+  const cacheKey = new Request(`${url.origin}${cachePath}?v=1&folder=${encodeURIComponent(folderId)}`, {
     method: "GET"
   });
 
@@ -147,9 +148,9 @@ async function handleDriveGallery(request, env, ctx) {
       ? new Response(null, { status: 200, headers })
       : response;
   } catch {
-    // Fallback to bundled drive-gallery.json with short 60s retry TTL
+    // Fallback to bundled static manifest with short 60s retry TTL
     if (env && env.ASSETS) {
-      const fallback = await env.ASSETS.fetch(new Request(`${url.origin}/drive-gallery.json`, { method: "GET" }));
+      const fallback = await env.ASSETS.fetch(new Request(`${url.origin}${manifestPath}`, { method: "GET" }));
       if (fallback.ok) {
         const data = await fallback.json();
         const body = JSON.stringify({
@@ -184,11 +185,24 @@ async function handleDriveGallery(request, env, ctx) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === "/api/drive-gallery") {
+    if (url.pathname === "/api/drive-gallery" || url.pathname === "/api/cam-feed") {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return new Response("Method Not Allowed", { status: 405 });
       }
-      return handleDriveGallery(request, env, ctx);
+      if (url.pathname === "/api/cam-feed") {
+        return handleDriveFeed(request, env, ctx, {
+          rawFolderId: env && env.CAM_FEED_FOLDER_ID,
+          fallbackFolderId: DEFAULT_CAM_FEED_FOLDER_ID,
+          cachePath: "/api/cam-feed",
+          manifestPath: "/cam-feed.json"
+        });
+      }
+      return handleDriveFeed(request, env, ctx, {
+        rawFolderId: env && env.DRIVE_FOLDER_ID,
+        fallbackFolderId: DEFAULT_FOLDER_ID,
+        cachePath: "/api/drive-gallery",
+        manifestPath: "/drive-gallery.json"
+      });
     }
     return env.ASSETS.fetch(request);
   }
