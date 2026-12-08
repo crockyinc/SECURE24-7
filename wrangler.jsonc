@@ -5,6 +5,11 @@
   "vars": {
     "DRIVE_FOLDER_ID": "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV"
   },
+  "previews": {
+    "vars": {
+      "DRIVE_FOLDER_ID": "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV"
+    }
+  },
   "assets": {
     "directory": "./",
     "binding": "ASSETS",
