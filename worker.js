@@ -1,0 +1,195 @@
+/**
+ * Secure 24/7 Solutions — Cloudflare Worker
+ *
+ * Keyless server-side Google Drive folder sync cached at the edge for 15 minutes
+ * (900s). Eliminates API keys and unreliable third-party CORS relays.
+ */
+
+const DEFAULT_FOLDER_ID = "19ToO-XaDG2h_Dh_ePd058qe0ZvMwq5dV";
+const SYNC_TTL_SECONDS = 15 * 60; // 15 minutes
+const DRIVE_ID_RE = /^[A-Za-z0-9_-]{15,80}$/;
+const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|bmp|avif|svg)$/i;
+
+function extractFolderId(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return DEFAULT_FOLDER_ID;
+  if (DRIVE_ID_RE.test(s)) return s;
+  const m = s.match(/\/folders\/([A-Za-z0-9_-]{15,80})/) || s.match(/[?&]id=([A-Za-z0-9_-]{15,80})/);
+  return m ? m[1] : DEFAULT_FOLDER_ID;
+}
+
+function decodeHtmlEntities(str) {
+  const named = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " "
+  };
+  return String(str).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (full, entity) => {
+    const lower = entity.toLowerCase();
+    if (lower in named) return named[lower];
+    if (lower.startsWith("#x")) {
+      const cp = parseInt(lower.slice(2), 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+    }
+    if (lower.startsWith("#")) {
+      const cp = parseInt(lower.slice(1), 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+    }
+    return full;
+  });
+}
+
+function naturalCompare(a, b) {
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function parseEmbeddedFolderHtml(htmlText) {
+  if (!htmlText || typeof htmlText !== "string") return null;
+  if (/accounts\.google\.com\/ServiceLogin/i.test(htmlText)) return null;
+  if (!/flip-entry|flip-contents|flip-list-header|flip-folder-header/i.test(htmlText)) return null;
+
+  const blocks = htmlText.split(/(?=<div[^>]+class="[^"]*\bflip-entry(?:\s|"))/i);
+  const seen = new Set();
+  const files = [];
+
+  for (const block of blocks) {
+    if (!/<div[^>]+class="[^"]*\bflip-entry(?:\s|")/i.test(block)) continue;
+    const linkMatch = block.match(/<a[^>]+href="[^"]*\/file\/d\/([A-Za-z0-9_-]{15,80})[/?"]/i);
+    if (!linkMatch) continue;
+
+    const id = linkMatch[1];
+    if (!DRIVE_ID_RE.test(id) || seen.has(id)) continue;
+
+    const titleMatch = block.match(/<div[^>]+class="[^"]*flip-entry-title[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    const rawTitle = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, "") : "";
+    const name = decodeHtmlEntities(rawTitle).trim();
+
+    const mimeMatch = block.match(/\/type\/([a-z0-9.+-]+\/[a-z0-9.+-]+)/i);
+    const mime = mimeMatch ? mimeMatch[1].toLowerCase() : "";
+
+    const isImage = mime.startsWith("image/") || IMAGE_EXT_RE.test(name);
+    if (!isImage) continue;
+
+    seen.add(id);
+    files.push({ id, name, mime });
+  }
+
+  files.sort(naturalCompare);
+  return files;
+}
+
+async function handleDriveGallery(request, env, ctx) {
+  const url = new URL(request.url);
+  const folderId = extractFolderId(env && env.DRIVE_FOLDER_ID);
+  const forceRefresh = url.searchParams.get("refresh") === "1";
+
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const cacheKey = new Request(`${url.origin}/api/drive-gallery?v=1&folder=${encodeURIComponent(folderId)}`, {
+    method: "GET"
+  });
+
+  if (cache && !forceRefresh) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      return request.method === "HEAD"
+        ? new Response(null, { status: cached.status, headers: cached.headers })
+        : cached;
+    }
+  }
+
+  const driveUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const upstream = await fetch(driveUrl, {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; Secure247GallerySync/1.0)"
+      }
+    });
+
+    if (!upstream.ok) {
+      throw new Error(`Drive HTTP ${upstream.status}`);
+    }
+
+    const htmlText = await upstream.text();
+    const files = parseEmbeddedFolderHtml(htmlText);
+    if (files === null) {
+      throw new Error("Unrecognized Drive embeddedfolderview HTML");
+    }
+
+    const payload = JSON.stringify({
+      folderId,
+      syncedAt: new Date().toISOString(),
+      refreshMinutes: 15,
+      source: "google-drive-live",
+      files
+    });
+
+    const headers = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": `public, max-age=${SYNC_TTL_SECONDS}, s-maxage=${SYNC_TTL_SECONDS}, stale-while-revalidate=60`,
+      "X-Drive-Sync-TTL": String(SYNC_TTL_SECONDS)
+    };
+
+    const response = new Response(payload, { status: 200, headers });
+    if (cache && ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    }
+
+    return request.method === "HEAD"
+      ? new Response(null, { status: 200, headers })
+      : response;
+  } catch {
+    // Fallback to bundled drive-gallery.json with short 60s retry TTL
+    if (env && env.ASSETS) {
+      const fallback = await env.ASSETS.fetch(new Request(`${url.origin}/drive-gallery.json`, { method: "GET" }));
+      if (fallback.ok) {
+        const data = await fallback.json();
+        const body = JSON.stringify({
+          folderId: data.folderId || folderId,
+          syncedAt: null,
+          refreshMinutes: 15,
+          source: "manifest-fallback",
+          files: Array.isArray(data.files) ? data.files : []
+        });
+        const headers = {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60, s-maxage=60"
+        };
+        return request.method === "HEAD"
+          ? new Response(null, { status: 200, headers })
+          : new Response(body, { status: 200, headers });
+      }
+    }
+
+    return new Response(JSON.stringify({ error: "Unable to reach Google Drive folder" }), {
+      status: 502,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store"
+      }
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/drive-gallery") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("Method Not Allowed", { status: 405 });
+      }
+      return handleDriveGallery(request, env, ctx);
+    }
+    return env.ASSETS.fetch(request);
+  }
+};
