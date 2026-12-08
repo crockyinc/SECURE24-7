@@ -867,14 +867,13 @@
       position: absolute;
       inset: 0;
       opacity: 0;
-      visibility: hidden;
-      transition: opacity 0.8s ease-in-out, visibility 0.8s ease-in-out;
+      pointer-events: none;
+      transition: opacity 0.8s ease-in-out;
       background: #02050a;
     }
 
     .cam-feed__frame.is-active {
       opacity: 1;
-      visibility: visible;
     }
 
     .cam-feed__frame img {
@@ -1542,7 +1541,7 @@
     .portfolio-meta {
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: center;
       flex-wrap: wrap;
       gap: 10px 20px;
       padding-top: 12px;
@@ -1551,6 +1550,10 @@
       font-size: 0.72rem;
       letter-spacing: 0.08em;
       color: var(--muted);
+    }
+
+    #portfolioSource {
+      display: none;
     }
 
     .portfolio-meta strong {
@@ -3039,7 +3042,7 @@
             <div class="portfolio-dots" id="portfolioDots" role="tablist" aria-label="Select installation slide"></div>
 
             <div class="portfolio-meta">
-              <span id="portfolioSource">SOURCE: <strong>DEMO PLACEHOLDERS</strong></span>
+              <span id="portfolioSource" hidden>SOURCE: <strong>DEMO PLACEHOLDERS</strong></span>
               <span class="portfolio-meta__status" id="portfolioAutoStatus">
                 <span class="portfolio-meta__dot" aria-hidden="true"></span>
                 <span id="portfolioAutoText">AUTO-SWITCH ON · hover to pause</span>
@@ -3704,22 +3707,32 @@
         return m ? m[1] : "";
       }
 
-      function getDriveCandidates(item) {
+      function getDriveCandidates(item, preferEdgeProxy) {
         var enc = encodeURIComponent(item.id);
         var isGif = (item.mime && item.mime.toLowerCase() === "image/gif") || /\.gif$/i.test(item.name || "");
+        var hasEdge = !(window.location && window.location.protocol === "file:");
+        var edgeUrl = "/api/drive-media?id=" + enc;
         if (isGif) {
-          return [
+          var gifUrls = [
             "https://lh3.googleusercontent.com/d/" + enc + "=s0",
-            "https://drive.usercontent.google.com/download?id=" + enc + "&export=view&confirm=t",
             "https://lh3.googleusercontent.com/d/" + enc + "=w1600",
-            "https://drive.google.com/thumbnail?id=" + enc + "&sz=w1600"
+            "https://drive.google.com/thumbnail?id=" + enc + "&sz=w1600",
+            "https://drive.usercontent.google.com/download?id=" + enc + "&export=view&confirm=t"
           ];
+          if (hasEdge) {
+            gifUrls.splice(preferEdgeProxy ? 0 : 1, 0, edgeUrl);
+          }
+          return gifUrls;
         }
-        return [
+        var imgUrls = [
           "https://lh3.googleusercontent.com/d/" + enc + "=w1600",
           "https://drive.google.com/thumbnail?id=" + enc + "&sz=w1600",
           "https://drive.usercontent.google.com/download?id=" + enc + "&export=view&confirm=t"
         ];
+        if (hasEdge) {
+          imgUrls.splice(preferEdgeProxy ? 0 : 1, 0, edgeUrl);
+        }
+        return imgUrls;
       }
 
       function normalizeDriveEntries(list) {
@@ -4340,11 +4353,12 @@
             wrap.className = "cam-feed__frame";
 
             var img = document.createElement("img");
-            var candidates = getDriveCandidates(item);
+            var candidates = getDriveCandidates(item, true);
             var candidateIdx = 0;
             img.alt = "";
             img.decoding = "async";
             img.loading = idx === 0 ? "eager" : "lazy";
+            if (idx === 0) img.fetchPriority = "high";
             img.referrerPolicy = "no-referrer";
 
             var entry = { wrap: wrap, img: img, ready: false };
@@ -4416,19 +4430,21 @@
           return;
         }
 
-        // 1. Instant display from repo manifest (`cam-feed.json`) or inline snapshot
+        // 1. Instant start from inline snapshot (no network roundtrip delay),
+        //    then verify against repo manifest (`cam-feed.json`) and live sync.
+        if (fallbackItems.length) {
+          renderCamItems(fallbackItems);
+        }
+
         fetchStaticManifest(folderId, "cam-feed.json")
           .then(function (manifestItems) {
             if (liveResolved) return;
             if (manifestItems.length) {
               renderCamItems(manifestItems);
-            } else if (fallbackItems.length) {
-              renderCamItems(fallbackItems);
             }
           })
           .catch(function () {
-            if (liveResolved) return;
-            if (fallbackItems.length) renderCamItems(fallbackItems);
+            // Keep inline snapshot or underlying SVG fallback
           });
 
         // 2. Live keyless folder sync — runs on load and every 15 minutes

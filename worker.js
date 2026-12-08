@@ -182,12 +182,140 @@ async function handleDriveFeed(request, env, ctx, { rawFolderId, fallbackFolderI
   }
 }
 
+function inferImageMime(entry) {
+  const raw = String((entry && entry.mime) || "").toLowerCase().trim();
+  if (raw.startsWith("image/")) return raw;
+  const name = String((entry && entry.name) || "").toLowerCase();
+  if (name.endsWith(".gif")) return "image/gif";
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+  if (name.endsWith(".png")) return "image/png";
+  if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".avif")) return "image/avif";
+  if (name.endsWith(".bmp")) return "image/bmp";
+  if (name.endsWith(".svg")) return "image/svg+xml";
+  return "";
+}
+
+async function findAllowedDriveFile(origin, fileId, env, ctx) {
+  const feeds = [
+    {
+      rawFolderId: env && env.CAM_FEED_FOLDER_ID,
+      fallbackFolderId: DEFAULT_CAM_FEED_FOLDER_ID,
+      cachePath: "/api/cam-feed",
+      manifestPath: "/cam-feed.json"
+    },
+    {
+      rawFolderId: env && env.DRIVE_FOLDER_ID,
+      fallbackFolderId: DEFAULT_FOLDER_ID,
+      cachePath: "/api/drive-gallery",
+      manifestPath: "/drive-gallery.json"
+    }
+  ];
+
+  for (const cfg of feeds) {
+    try {
+      const res = await handleDriveFeed(new Request(`${origin}${cfg.cachePath}`, { method: "GET" }), env, ctx, cfg);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const files = Array.isArray(data && data.files) ? data.files : [];
+      const match = files.find(f => f && f.id === fileId);
+      if (match) return match;
+    } catch {
+      // Check next configured folder
+    }
+  }
+  return null;
+}
+
+async function handleDriveMedia(request, env, ctx) {
+  const url = new URL(request.url);
+  const fileId = String(url.searchParams.get("id") || "").trim();
+  if (!DRIVE_ID_RE.test(fileId)) {
+    return new Response("Invalid file ID", { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const allowed = await findAllowedDriveFile(url.origin, fileId, env, ctx);
+  if (!allowed) {
+    return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const enc = encodeURIComponent(fileId);
+  const fallbackMime = inferImageMime(allowed);
+  const candidates = [
+    `https://drive.usercontent.google.com/download?id=${enc}&export=download&confirm=t`,
+    `https://lh3.googleusercontent.com/d/${enc}=s0`,
+    `https://drive.google.com/uc?export=view&id=${enc}`,
+    `https://lh3.googleusercontent.com/d/${enc}=w1600`,
+    `https://drive.google.com/thumbnail?id=${enc}&sz=w1600`
+  ];
+
+  for (const target of candidates) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const upstream = await fetch(target, {
+        method: "GET",
+        redirect: "follow",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; Secure247GallerySync/1.0)",
+          "Accept": "image/*,*/*;q=0.8"
+        },
+        cf: {
+          cacheTtl: SYNC_TTL_SECONDS,
+          cacheEverything: true
+        }
+      });
+
+      const rawCt = String(upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      const isImageCt = rawCt.startsWith("image/");
+      const isOctetImage = rawCt === "application/octet-stream" && fallbackMime.startsWith("image/");
+
+      if (!upstream.ok || (!isImageCt && !isOctetImage)) {
+        if (upstream.body && typeof upstream.body.cancel === "function") {
+          upstream.body.cancel().catch(() => {});
+        }
+        continue;
+      }
+
+      const headers = {
+        "Content-Type": isImageCt ? rawCt : fallbackMime,
+        "Cache-Control": `public, max-age=${SYNC_TTL_SECONDS}, s-maxage=${SYNC_TTL_SECONDS}, stale-while-revalidate=60`,
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "X-Content-Type-Options": "nosniff"
+      };
+      const contentLength = upstream.headers.get("content-length");
+      if (contentLength) headers["Content-Length"] = contentLength;
+
+      if (request.method === "HEAD") {
+        if (upstream.body && typeof upstream.body.cancel === "function") {
+          upstream.body.cancel().catch(() => {});
+        }
+        return new Response(null, { status: 200, headers });
+      }
+      return new Response(upstream.body, { status: 200, headers });
+    } catch {
+      // Try next candidate URL
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  return new Response("Unable to fetch Google Drive media", {
+    status: 502,
+    headers: { "Cache-Control": "no-store" }
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === "/api/drive-gallery" || url.pathname === "/api/cam-feed") {
+    if (url.pathname === "/api/drive-gallery" || url.pathname === "/api/cam-feed" || url.pathname === "/api/drive-media") {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return new Response("Method Not Allowed", { status: 405 });
+      }
+      if (url.pathname === "/api/drive-media") {
+        return handleDriveMedia(request, env, ctx);
       }
       if (url.pathname === "/api/cam-feed") {
         return handleDriveFeed(request, env, ctx, {
